@@ -33,12 +33,27 @@ jobs:
         id: version
         run: |
           VERSION=$(sed -n 's/.*<widget [^>]*version="\([^"]*\)".*/\1/p' app/config.xml)
-          TAG="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" != "$TAG" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION in app/config.xml"
+
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not read version from app/config.xml"
             exit 1
           fi
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="v$VERSION"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+
+          TAG_VERSION="${TAG#v}"
+
+          if [ "$VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Tag $TAG does not match version $VERSION in app/config.xml"
+            exit 1
+          fi
+
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         with:
@@ -101,8 +116,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "out/Mosaico-${{ steps.version.outputs.version }}.wgt" \
-            "out/Mosaico-${{ steps.version.outputs.version }}.wgt.sha256" \
-            --title "Mosaico ${{ steps.version.outputs.version }}" \
-            --generate-notes
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.version }}"
+          WGT="out/Mosaico-${VERSION}.wgt"
+          SHA="${WGT}.sha256"
+
+          if [ ! -s "$WGT" ]; then
+            echo "::error::WGT file not found: $WGT"
+            exit 1
+          fi
+
+          if [ ! -s "$SHA" ]; then
+            echo "::error::SHA256 file not found: $SHA"
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Uploading assets..."
+            gh release upload "$TAG" "$WGT" "$SHA" --clobber
+          else
+            echo "Creating new release $TAG..."
+            gh release create "$TAG" "$WGT" "$SHA" \
+              --title "Mosaico $VERSION" \
+              --generate-notes
+          fi
